@@ -1,0 +1,12 @@
+extends:
+  - recommended
+
+rules:
+  # MIT license is declared by name only; OpenAPI 3.0 has no SPDX identifier field.
+  info-license-strict: off
+  # Local development server is intentionally localhost, not example.com.
+  no-server-example.com: off
+  # WebSocket upgrade intentionally returns HTTP 101, not 2xx.
+  operation-2xx-response: off
+  # Health/metrics endpoints intentionally have no 4xx responses.
+  operation-4xx-response: off

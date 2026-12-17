@@ -1,0 +1,41 @@
+groups:
+  - name: pulseapi-internal
+    rules:
+      - alert: PulseAPISchedulerLagHigh
+        expr: histogram_quantile(0.95, sum(rate(pulseapi_scheduler_lag_seconds_bucket[5m])) by (le)) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PulseAPI scheduler lag is above 10s (p95)"
+          description: "Due monitors are waiting too long to be scheduled. Check scheduler logs and PostgreSQL health."
+
+      - alert: PulseAPIInternalErrorRate
+        expr: |
+          sum(rate(pulseapi_checks_total{outcome="failure",error_category="internal"}[5m]))
+          /
+          clamp_min(sum(rate(pulseapi_checks_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PulseAPI internal probe error rate above 5%"
+          description: "Internal processing errors are separated from target downtime; inspect worker logs and queue health."
+
+      - alert: PulseAPIWorkerBacklog
+        expr: sum(pulseapi_jobs_queued) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PulseAPI durable job backlog above 100"
+          description: "Queued or due jobs are accumulating. Check worker capacity and Redis/DB connectivity."
+
+      - alert: PulseAPITargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PulseAPI scrape target {{ $labels.job }} is down"
+          description: "Prometheus cannot scrape PulseAPI internal metrics."

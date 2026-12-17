@@ -1,0 +1,96 @@
+{
+  "uid": "pulseapi-operations",
+  "title": "PulseAPI Operations",
+  "tags": ["pulseapi", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Probe success rate",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(pulseapi_checks_total{outcome=\"success\"}[1m])) / clamp_min(sum(rate(pulseapi_checks_total[1m])), 1e-9)", "legendFormat": "success rate"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "p95 check duration (seconds)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum(rate(pulseapi_check_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Durable jobs queued / retries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum(pulseapi_jobs_queued)", "legendFormat": "queued"},
+        {"refId": "B", "expr": "sum(rate(pulseapi_job_retries_total[5m]))", "legendFormat": "retries/s"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Scheduler lag p95 (seconds)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum(rate(pulseapi_scheduler_lag_seconds_bucket[5m])) by (le))", "legendFormat": "scheduler lag p95"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Workers active",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum(pulseapi_workers_active)", "legendFormat": "active workers"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP errors by status class",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (status_class) (rate(pulseapi_http_requests_total{status_class=~\"5..|4..\"}[5m]))", "legendFormat": "{{status_class}}"}
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Notification attempts and retries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (channel, outcome) (rate(pulseapi_notification_attempts_total[5m]))", "legendFormat": "{{channel}} {{outcome}}"}
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Database and Redis error rate",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+      "datasource": {"type": "prometheus", "uid": "pulseapi-prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (component) (rate(pulseapi_dependency_errors_total[5m]))", "legendFormat": "{{component}}"}
+      ]
+    }
+  ]
+}

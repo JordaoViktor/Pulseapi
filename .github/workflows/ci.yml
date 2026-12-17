@@ -1,0 +1,235 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go format, vet, lint and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+      - name: gofmt check
+        run: test -z "$(gofmt -l .)"
+      - name: go vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.16.0
+          working-directory: apps/backend
+      - name: Unit and race tests with coverage
+        run: |
+          go test -race -covermode=atomic -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 25
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: apps/backend/coverage.out
+      - name: Vulnerability check
+        uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: apps/backend/go.mod
+          go-package: ./...
+          work-dir: apps/backend
+
+  web:
+    name: Frontend lint, types, unit tests and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Production dependency audit
+        run: npm audit --omit=dev
+
+  integration:
+    name: PostgreSQL and Redis integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_DB: pulseapi_test
+          POSTGRES_USER: pulseapi
+          POSTGRES_PASSWORD: pulseapi_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pulseapi -d pulseapi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7.4.1-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+      - name: Run integration suite (PostgreSQL + Redis)
+        env:
+          TEST_DATABASE_URL: postgres://pulseapi:pulseapi_test_password@localhost:5432/pulseapi_test?sslmode=disable
+          TEST_REDIS_URL: redis://localhost:6379/0
+        run: go test -race -tags=integration -v ./tests/integration/...
+
+  e2e:
+    name: Playwright end-to-end suite
+    runs-on: ubuntu-latest
+    needs: [go, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Generate ignored .env with test credentials
+        run: |
+          make setup
+          echo "ALLOW_TEST_INTERVALS=true" >> .env
+      - name: Build and start the Compose stack (including synthetic demo targets)
+        run: docker compose --profile demo up -d --build
+      - name: Wait for stack readiness
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/health/ready >/dev/null && curl -fsS http://localhost:3000/login >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/health/ready
+          curl -fsS http://localhost:9100/healthy
+      - name: Seed demo fixtures
+        run: make seed-demo
+      - name: Install Playwright browser
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run Playwright
+        working-directory: apps/web
+        run: |
+          set -a; source ../../.env; set +a
+          export E2E_ADMIN_EMAIL="admin@example.test"
+          export E2E_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+          npx playwright test
+      - name: Collect logs on failure
+        if: failure()
+        run: docker compose logs --no-color api worker web postgres redis > compose-logs.txt || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-failure-artifacts
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+            compose-logs.txt
+      - name: Tear down
+        if: always()
+        run: docker compose --profile demo down -v
+
+  containers:
+    name: Container images and vulnerability scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API/worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/backend
+          file: apps/backend/Dockerfile
+          load: true
+          push: false
+          tags: pulseapi-backend:ci
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/web
+          file: apps/web/Dockerfile
+          load: true
+          push: false
+          tags: pulseapi-web:ci
+      - name: Trivy scan backend image
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: pulseapi-backend:ci
+          format: sarif
+          output: trivy-backend.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Trivy scan web image
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: pulseapi-web:ci
+          format: sarif
+          output: trivy-web.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: container-scan-sarif
+          path: trivy-*.sarif
+
+  contracts:
+    name: OpenAPI and configuration validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate OpenAPI contract
+        run: npx --yes @redocly/cli@1.27.0 lint contracts/openapi.yaml
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+      - name: Validate configuration from generated .env
+        run: |
+          make setup
+          set -a; source .env; set +a
+          cd apps/backend && go run ./cmd/api -check-config
+      - name: Validate Compose file
+        run: docker compose --profile demo config --quiet

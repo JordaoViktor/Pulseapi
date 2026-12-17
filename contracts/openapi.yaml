@@ -1,0 +1,1331 @@
+openapi: 3.0.3
+info:
+  title: PulseAPI
+  version: 0.1.0
+  license:
+    name: MIT
+  description: |
+    Self-hosted API uptime and latency monitoring API.
+    Authentication is a single-owner HttpOnly session cookie. Mutation requests also require
+    the `X-Requested-With: pulseapi` header or an allowlisted `Origin`.
+    All timestamps are UTC in transport; clients render local time.
+servers:
+  - url: http://localhost:8080
+    description: Local development API
+paths:
+  /health/live:
+    get:
+      operationId: gethealthLive
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process responsive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /health/ready:
+    get:
+      operationId: gethealthReady
+      summary: Readiness probe
+      description: Checks PostgreSQL, and Redis when queue mode requires it, with a bounded timeout.
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Internal Prometheus metrics
+      description: Prometheus text exposition. Internal endpoint; not exposed publicly in production.
+      security: []
+      responses:
+        "200":
+          description: Prometheus metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/session:
+    post:
+      operationId: postSession
+      summary: Login
+      description: Rate limited (10 attempts/minute per client address). Sets HttpOnly SameSite=Lax session cookie.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      operationId: getSession
+      summary: Current user
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      operationId: deleteSession
+      summary: Logout
+      security:
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/monitors:
+    get:
+      operationId: getMonitors
+      summary: List monitors
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [pending, operational, degraded, down, paused]
+      responses:
+        "200":
+          description: Monitor list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Monitor"
+                  count:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: postMonitors
+      summary: Create monitor
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/monitors/{id}:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    get:
+      operationId: getMonitorsById
+      summary: Monitor detail
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Monitor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchMonitorsById
+      summary: Update monitor
+      description: Major configuration changes bump config_version, reset streaks, supersede pending jobs and schedule an immediate check.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorUpdateRequest"
+      responses:
+        "200":
+          description: Updated monitor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteMonitorsById
+      summary: Delete monitor
+      description: Permanently removes the monitor, its jobs, results, incidents and channel bindings.
+      security:
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/monitors/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    post:
+      operationId: postMonitorsByIdPause
+      summary: Pause monitor
+      description: Suspends scheduled checks, cancels pending jobs and resolves any open incident with administrative reason `paused`.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Paused monitor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/monitors/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    post:
+      operationId: postMonitorsByIdResume
+      summary: Resume monitor
+      description: Enables scheduled checks, resets streaks and schedules an immediate check.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Resumed monitor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/monitors/{id}/checks:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    post:
+      operationId: postMonitorsByIdChecks
+      summary: Queue manual check
+      description: Manual checks have a 10-second cooldown per monitor and are excluded from scheduled uptime and incident streaks.
+      security:
+        - cookieAuth: []
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    example: queued
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Monitor is paused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      operationId: getMonitorsByIdChecks
+      summary: Paginated check results
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Results page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChecksPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/monitors/{id}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    get:
+      operationId: getMonitorsByIdMetrics
+      summary: Monitor metrics
+      description: Exact availability, latency percentiles and status buckets for the selected window. Manual checks are excluded from scheduled aggregates.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Window"
+      responses:
+        "200":
+          description: Metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonitorMetrics"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/overview:
+    get:
+      operationId: getOverview
+      summary: Dashboard overview
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Window"
+      responses:
+        "200":
+          description: Overview aggregates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Overview"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/incidents:
+    get:
+      operationId: getIncidents
+      summary: List incidents
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [all, open, resolved]
+            default: all
+        - name: monitor_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Incidents page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentsPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/incidents/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getIncidentsById
+      summary: Incident detail and notification deliveries
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Incident detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/channels:
+    get:
+      operationId: getChannels
+      summary: List notification channels
+      description: Channel configs are decrypted only to produce a redacted summary; secrets are never returned.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Channels
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Channel"
+    post:
+      operationId: postChannels
+      summary: Create notification channel
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelCreateRequest"
+      responses:
+        "201":
+          description: Created channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/channels/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchChannelsById
+      summary: Update notification channel
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelUpdateRequest"
+      responses:
+        "200":
+          description: Updated channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Existing config unreadable; new config required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteChannelsById
+      summary: Delete notification channel
+      security:
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/channels/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postChannelsByIdTest
+      summary: Queue a test notification
+      description: Rate limited to one test event per channel per 10 seconds.
+      security:
+        - cookieAuth: []
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outbox_event_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/deliveries:
+    get:
+      operationId: getDeliveries
+      summary: Recent notification deliveries
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Delivery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/status-page:
+    get:
+      operationId: getStatusPage
+      summary: Owner status page settings
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      operationId: patchStatusPage
+      summary: Update status page settings
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StatusPageUpdateRequest"
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusPage"
+        "409":
+          description: Slug conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/public/status/{slug}:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{2,48}$"
+    get:
+      operationId: getPublicStatusBySlug
+      summary: Public sanitized status page
+      description: Unauthenticated. Exposes only published labels, states, aggregates and sanitized incident summaries.
+      security: []
+      responses:
+        "200":
+          description: Public status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/ws:
+    get:
+      operationId: getWs
+      summary: Realtime WebSocket
+      description: Authenticated session cookie required. Origin must be allowlisted when present. Server sends monitor.check.completed, incident.opened, incident.resolved, monitor.updated and notification.updated events. Clients resynchronize via REST after reconnects.
+      security:
+        - cookieAuth: []
+      responses:
+        "101":
+          description: WebSocket upgrade
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: pulseapi_session
+  parameters:
+    MonitorId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Window:
+      name: window
+      in: query
+      schema:
+        type: string
+        enum: [1h, 24h, 7d, 30d]
+        default: 24h
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Unauthenticated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Origin/CSRF rejected
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Rate limited (Retry-After header included)
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+        dependency:
+          type: string
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+    SessionUser:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+    SessionResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/SessionUser"
+    Monitor:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        url:
+          type: string
+        method:
+          type: string
+          enum: [GET, HEAD]
+        interval_seconds:
+          type: integer
+        timeout_ms:
+          type: integer
+        expected_status_min:
+          type: integer
+        expected_status_max:
+          type: integer
+        enabled:
+          type: boolean
+        next_check_at:
+          type: string
+          format: date-time
+        config_version:
+          type: integer
+        state:
+          type: string
+          enum: [pending, operational, degraded, down, paused]
+        failure_streak:
+          type: integer
+        success_streak:
+          type: integer
+        failure_threshold:
+          type: integer
+        recovery_threshold:
+          type: integer
+        tls_warn_days:
+          type: integer
+        tls_not_after:
+          type: string
+          format: date-time
+          nullable: true
+        follow_redirects:
+          type: boolean
+        last_checked_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        channel_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    MonitorCreateRequest:
+      type: object
+      required: [name, url]
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        url:
+          type: string
+          maxLength: 2048
+        method:
+          type: string
+          enum: [GET, HEAD]
+          default: GET
+        interval_seconds:
+          type: integer
+          minimum: 30
+          default: 60
+        timeout_ms:
+          type: integer
+          minimum: 100
+          default: 10000
+        expected_status_min:
+          type: integer
+          default: 200
+        expected_status_max:
+          type: integer
+          default: 299
+        failure_threshold:
+          type: integer
+          default: 3
+        recovery_threshold:
+          type: integer
+          default: 2
+        tls_warn_days:
+          type: integer
+          default: 14
+        follow_redirects:
+          type: boolean
+          default: false
+        channel_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    MonitorUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        url:
+          type: string
+        method:
+          type: string
+          enum: [GET, HEAD]
+        interval_seconds:
+          type: integer
+        timeout_ms:
+          type: integer
+        expected_status_min:
+          type: integer
+        expected_status_max:
+          type: integer
+        failure_threshold:
+          type: integer
+        recovery_threshold:
+          type: integer
+        tls_warn_days:
+          type: integer
+        follow_redirects:
+          type: boolean
+        channel_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    CheckResult:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        monitor_id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          enum: [scheduled, manual]
+        scheduled_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        latency_ms:
+          type: integer
+        http_status:
+          type: integer
+          nullable: true
+        success:
+          type: boolean
+        error_code:
+          type: string
+          nullable: true
+          enum: [dns, timeout, network, tls, unexpected_status, rejected_target, internal, null]
+        tls_not_after:
+          type: string
+          format: date-time
+          nullable: true
+        dns_ms:
+          type: integer
+          nullable: true
+        connect_ms:
+          type: integer
+          nullable: true
+        tls_ms:
+          type: integer
+          nullable: true
+        ttfb_ms:
+          type: integer
+          nullable: true
+    ChecksPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckResult"
+        next_cursor:
+          type: string
+    MetricsBucket:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date-time
+        completed:
+          type: integer
+        success:
+          type: integer
+        failed:
+          type: integer
+        availability:
+          type: number
+          nullable: true
+        avg_latency_ms:
+          type: number
+          nullable: true
+        p95_latency_ms:
+          type: integer
+          nullable: true
+    MonitorMetrics:
+      type: object
+      properties:
+        window:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        no_data:
+          type: boolean
+        completed:
+          type: integer
+        successful:
+          type: integer
+        failed:
+          type: integer
+        availability:
+          type: number
+          nullable: true
+        latency_mean_ms:
+          type: number
+          nullable: true
+        latency_p50_ms:
+          type: integer
+          nullable: true
+        latency_p95_ms:
+          type: integer
+          nullable: true
+        expected_checks:
+          type: integer
+        coverage:
+          type: number
+          nullable: true
+        missed_checks:
+          type: integer
+        error_categories:
+          type: object
+          additionalProperties:
+            type: integer
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricsBucket"
+        monitor_id:
+          type: string
+          format: uuid
+        monitor_state:
+          type: string
+        interval_seconds:
+          type: integer
+        tls_not_after:
+          type: string
+          format: date-time
+          nullable: true
+        last_checked_at:
+          type: string
+          format: date-time
+          nullable: true
+        manual_excluded:
+          type: boolean
+    Incident:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        monitor_id:
+          type: string
+          format: uuid
+        monitor_name:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        duration_seconds:
+          type: integer
+          nullable: true
+        opening_reason:
+          type: string
+        resolution_reason:
+          type: string
+          nullable: true
+        last_failure_at:
+          type: string
+          format: date-time
+    IncidentsPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Incident"
+        next_cursor:
+          type: string
+    Delivery:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        incident_id:
+          type: string
+          format: uuid
+          nullable: true
+        channel_id:
+          type: string
+          format: uuid
+        channel_name:
+          type: string
+        channel_type:
+          type: string
+        event_type:
+          type: string
+        status:
+          type: string
+          enum: [pending, sent, failed, dead]
+        attempts:
+          type: integer
+        last_error:
+          type: string
+          nullable: true
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    IncidentDetail:
+      type: object
+      properties:
+        incident:
+          $ref: "#/components/schemas/Incident"
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/Delivery"
+    Channel:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [smtp, slack, discord]
+        name:
+          type: string
+        enabled:
+          type: boolean
+        summary:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ChannelConfig:
+      type: object
+      properties:
+        to:
+          type: array
+          items:
+            type: string
+            format: email
+        subject_prefix:
+          type: string
+        webhook_url:
+          type: string
+          format: uri
+    ChannelCreateRequest:
+      type: object
+      required: [type, name, config]
+      properties:
+        type:
+          type: string
+          enum: [smtp, slack, discord]
+        name:
+          type: string
+          maxLength: 80
+        enabled:
+          type: boolean
+          default: true
+        config:
+          $ref: "#/components/schemas/ChannelConfig"
+    ChannelUpdateRequest:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [smtp, slack, discord]
+        name:
+          type: string
+        enabled:
+          type: boolean
+        config:
+          $ref: "#/components/schemas/ChannelConfig"
+    StatusMonitor:
+      type: object
+      required: [monitor_id, label]
+      properties:
+        monitor_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          maxLength: 80
+    StatusPage:
+      type: object
+      properties:
+        slug:
+          type: string
+        title:
+          type: string
+        enabled:
+          type: boolean
+        monitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusMonitor"
+        updated_at:
+          type: string
+          format: date-time
+    StatusPageUpdateRequest:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{2,48}$"
+        title:
+          type: string
+        enabled:
+          type: boolean
+        monitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusMonitor"
+    PublicBucket:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [operational, degraded, down, no_data]
+        availability:
+          type: number
+          nullable: true
+    PublicMonitorStatus:
+      type: object
+      properties:
+        label:
+          type: string
+        state:
+          type: string
+        availability:
+          type: number
+          nullable: true
+        latency_p50_ms:
+          type: integer
+          nullable: true
+        last_checked_at:
+          type: string
+          format: date-time
+          nullable: true
+        uptime_buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicBucket"
+    PublicIncident:
+      type: object
+      properties:
+        monitor_label:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        duration_seconds:
+          type: integer
+          nullable: true
+        cause_category:
+          type: string
+        summary:
+          type: string
+    PublicStatus:
+      type: object
+      properties:
+        slug:
+          type: string
+        title:
+          type: string
+        generated_at:
+          type: string
+          format: date-time
+        window:
+          type: string
+        monitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicMonitorStatus"
+        incidents:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicIncident"
+    Overview:
+      allOf:
+        - $ref: "#/components/schemas/MonitorMetrics"
+        - type: object
+          properties:
+            counts:
+              type: object
+              properties:
+                total:
+                  type: integer
+                by_state:
+                  type: object
+                  additionalProperties:
+                    type: integer
+            enabled_monitors:
+              type: integer
+            active_incidents:
+              type: integer
+            recent_incidents:
+              type: array
+              items:
+                $ref: "#/components/schemas/Incident"
+            recent_events:
+              type: array
+              items:
+                type: object
+                properties:
+                  monitor_id:
+                    type: string
+                  monitor_name:
+                    type: string
+                  source:
+                    type: string
+                  scheduled_at:
+                    type: string
+                    format: date-time
+                  finished_at:
+                    type: string
+                    format: date-time
+                  latency_ms:
+                    type: integer
+                  http_status:
+                    type: integer
+                    nullable: true
+                  success:
+                    type: boolean
+                  error_code:
+                    type: string
+                    nullable: true

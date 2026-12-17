@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: pulseapi
+    orgId: 1
+    folder: PulseAPI
+    type: file
+    disableDeletion: true
+    editable: false
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
